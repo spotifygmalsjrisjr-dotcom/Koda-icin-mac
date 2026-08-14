@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Stadyum Futbol</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;font-family:Arial,sans-serif;background:#07120a;color:#fff}
+canvas{display:block}
+.screen{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(3,10,6,.82);z-index:20}
+.card{width:min(92vw,440px);padding:24px;border-radius:22px;background:rgba(18,34,24,.96);border:1px solid rgba(255,255,255,.14);box-shadow:0 20px 70px rgba(0,0,0,.55)}
+h1{text-align:center;margin:0 0 8px;font-size:28px}
+.sub{text-align:center;color:#b9c8bd;margin:0 0 18px}
+input,button{width:100%;padding:15px;margin-top:10px;border:0;border-radius:13px;font-size:17px}
+input{background:#fff;color:#111}
+button{font-weight:700;cursor:pointer}
+.green{background:#22a65a;color:#fff}
+.light{background:#eee;color:#111}
+.red{background:#e83c46;color:#fff}
+.blue{background:#1677ff;color:#fff}
+.row{display:flex;gap:10px}
+.row>*{flex:1}
+.hidden{display:none!important}
+.code{font-size:34px;text-align:center;letter-spacing:8px;background:#07140b;border-radius:14px;padding:14px;margin:12px 0}
+#hud{position:fixed;inset:0;z-index:5;pointer-events:none}
+.pill{position:absolute;background:rgba(0,0,0,.55);padding:9px 13px;border-radius:12px}
+#roomHud{top:12px;left:12px}
+#players{top:12px;right:12px}
+#hint{bottom:12px;left:50%;transform:translateX(-50%);white-space:nowrap}
+#joy{position:absolute;left:20px;bottom:22px;width:130px;height:130px;border-radius:50%;background:rgba(255,255,255,.13);border:2px solid rgba(255,255,255,.2);pointer-events:auto;touch-action:none}
+#stick{position:absolute;left:36px;top:36px;width:54px;height:54px;border-radius:50%;background:rgba(255,255,255,.72)}
+#actions{position:absolute;right:16px;bottom:25px;display:flex;gap:10px;pointer-events:auto}
+#actions button{width:76px;height:76px;border-radius:50%;padding:0;background:rgba(255,255,255,.88)}
+#error{margin-top:12px;color:#ff8f8f;text-align:center;min-height:20px}
+.small{font-size:13px;text-align:center;color:#aebbb1;margin-top:12px}
+</style>
+</head>
+<body>
+
+<div id="menu" class="screen">
+<div class="card">
+<h1>⚽ STADYUM FUTBOL</h1>
+<p class="sub">Arkadaşlarınla aynı 3D stadyumda oyna</p>
+
+<input id="name" maxlength="16" placeholder="İsmini yaz">
+
+<button id="create" class="green">🏟️ ODA KUR</button>
+<button id="showJoin" class="light">🚪 ODAYA KATIL</button>
+
+<div id="joinBox" class="hidden">
+<input id="roomCode" maxlength="5" placeholder="5 haneli oda kodu">
+<button id="join" class="light">Odaya Gir</button>
+</div>
+
+<div id="error"></div>
+</div>
+</div>
+
+<div id="lobby" class="screen hidden">
+<div class="card">
+
+<h1>🏟️ Stadyum Lobisi</h1>
+<p class="sub">Arkadaşlarına bu kodu gönder</p>
+
+<div id="codeView" class="code"></div>
+
+<p id="count" class="sub">Oyuncular: 0/4</p>
+<p id="teams" class="sub">🔴 0/2 &nbsp;&nbsp; 🔵 0/2</p>
+
+<div class="row">
+<button id="red" class="red">🔴 Kırmızı</button>
+<button id="blue" class="blue">🔵 Mavi</button>
+</div>
+
+<div id="list" class="sub"></div>
+
+<button id="start" class="green">⚽ MAÇI BAŞLAT</button>
+
+<div class="small">
+4 kişi olmadan ve 2v2 tamamlanmadan maç başlamaz.
+</div>
+
+</div>
+</div>
+
+<div id="hud" class="hidden">
+
+<div id="roomHud" class="pill"></div>
+<div id="players" class="pill"></div>
+
+<div id="hint" class="pill">
+🏟️ Stadyumdasın — joystick ile hareket et
+</div>
+
+<div id="joy">
+<div id="stick"></div>
+</div>
+
+<div id="actions">
+<button id="pass">PAS</button>
+<button id="shoot">ŞUT</button>
+</div>
+
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+
+<script type="module">
+
+import * as THREE from
+"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js";
+
+const socket = io();
+
+const $ = id => document.getElementById(id);
+
+let roomCode="";
+let me=null;
+let scene=null;
+let camera=null;
+let renderer=null;
+let localPlayer=null;
+
+let others=new Map();
+
+let dx=0;
+let dz=0;
+
+let animationStarted=false;
+
+function showError(text){
+$("error").textContent=text||"";
+}
+
+$("showJoin").onclick=()=>{
+$("joinBox").classList.remove("hidden");
+};
+
+$("create").onclick=()=>{
+showError("");
+
+socket.emit("createRoom",{
+name:$("name").value.trim()||"Oyuncu"
+});
+
+};
+
+$("join").onclick=()=>{
+showError("");
+
+socket.emit("joinRoom",{
+code:$("roomCode").value.trim(),
+name:$("name").value.trim()||"Oyuncu"
+});
+
+};
+
+$("red").onclick=()=>{
+socket.emit("chooseTeam","red");
+};
+
+$("blue").onclick=()=>{
+socket.emit("chooseTeam","blue");
+};
+
+$("start").onclick=()=>{
+socket.emit("startMatch");
+};
+
+socket.on("connect",()=>{
+console.log("Sunucu bağlantısı tamam");
+});
+
+socket.on("connect_error",()=>{
+showError("Sunucu bağlantısı kurulamadı.");
+});
+
+socket.on("errorMsg",(message)=>{
+showError(message);
+alert(message);
+});
+
+socket.on("roomJoined",(data)=>{
+
+roomCode=data.code;
+
+$("menu").classList.add("hidden");
+
+$("lobby").classList.remove("hidden");
+
+$("codeView").textContent=data.code;
+
+createWorld();
+
+});
+
+socket.on("players",(players)=>{
+
+me=players.find(p=>p.id===socket.id)||null;
+
+const red=players.filter(p=>p.team==="red").length;
+
+const blue=players.filter(p=>p.team==="blue").length;
+
+$("count").textContent=
+`Oyuncular: ${players.length}/4`;
+
+$("teams").innerHTML=
+`🔴 ${red}/2 &nbsp;&nbsp; 🔵 ${blue}/2`;
+
+$("list").innerHTML=players.map(p=>{
+
+const team=
+p.team==="red"?"🔴 Kırmızı":
+p.team==="blue"?"🔵 Mavi":
+"Takım seçmedi";
+
+return `${escapeHtml(p.name)} — ${team}`;
+
+}).join("<br>");
+
+if(scene)syncPlayers(players);
+
+});
+
+socket.on("playerMove",(p)=>{
+
+const mesh=others.get(p.id);
+
+if(!mesh)return;
+
+mesh.position.set(p.x,1,p.z);
+
+mesh.rotation.y=p.rot;
+
+});
+
+socket.on("matchStart",()=>{
+
+$("lobby").classList.add("hidden");
+
+$("hud").classList.remove("hidden");
+
+$("roomHud").textContent="Oda: "+roomCode;
+
+$("hint").textContent=
+"⚽ MAÇ BAŞLADI — joystick ile hareket et";
+
+});
+
+function escapeHtml(s){
+
+return String(s).replace(/[&<>"']/g,c=>({
+
+"&":"&amp;",
+"<":"&lt;",
+">":"&gt;",
+'"':"&quot;",
+"'":"&#039;"
+
+}[c]));
+
+}
+
+function material(color){
+
+return new THREE.MeshStandardMaterial({color});
+
+}
+
+function createWorld(){
+
+if(scene)return;
+
+scene=new THREE.Scene();
+
+scene.background=new THREE.Color(0x8bb8d1);
+
+camera=new THREE.PerspectiveCamera(
+72,
+innerWidth/innerHeight,
+0.1,
+250
+);
+
+renderer=new THREE.WebGLRenderer({
+antialias:true
+});
+
+renderer.setPixelRatio(
+Math.min(devicePixelRatio,2)
+);
+
+renderer.setSize(
+innerWidth,
+innerHeight
+);
+
+document.body.appendChild(
+renderer.domElement
+);
+
+scene.add(
+new THREE.HemisphereLight(
+0xffffff,
+0x304b32,
+2.2
+)
+);
+
+const sun=
+new THREE.DirectionalLight(
+0xffffff,
+2.5
+);
+
+sun.position.set(10,18,6);
+
+scene.add(sun);
+
+const field=
+new THREE.Mesh(
+new THREE.BoxGeometry(30,0.2,18),
+material(0x23863d)
+);
+
+field.position.y=-0.1;
+
+scene.add(field);
+
+const white=
+new THREE.MeshBasicMaterial({
+color:0xffffff
+});
+
+function line(w,d,x,z){
+
+const m=
+new THREE.Mesh(
+new THREE.BoxGeometry(w,0.025,d),
+white
+);
+
+m.position.set(x,0.02,z);
+
+scene.add(m);
+
+}
+
+line(0.09,18,0,0);
+line(30,0.09,0,-9);
+line(30,0.09,0,9);
+line(0.09,18,-15,0);
+line(0.09,18,15,0);
+
+const circle=
+new THREE.Mesh(
+new THREE.RingGeometry(2.5,2.58,64),
+new THREE.MeshBasicMaterial({
+color:0xffffff,
+side:THREE.DoubleSide
+})
+);
+
+circle.rotation.x=-Math.PI/2;
+
+circle.position.y=0.03;
+
+scene.add(circle);
+
+for(const side of[-1,1]){
+
+const tribune=
+new THREE.Mesh(
+new THREE.BoxGeometry(34,5,7),
+material(0x555b63)
+);
+
+tribune.position.set(
+0,
+2.2,
+side*13
+);
+
+scene.add(tribune);
+
+for(let row=0;row<4;row++){
+
+for(let col=0;col<16;col++){
+
+const seat=
+new THREE.Mesh(
+new THREE.BoxGeometry(1.1,0.45,0.75),
+material(
+row%2?0x1b5ca8:0xb52c35
+)
+);
+
+seat.position.set(
+-12.5+col*1.65,
+0.7+row*1,
+side*(10+row*1.45)
+);
+
+scene.add(seat);
+
+}
+
+}
+
+}
+
+for(const x of[-13,13]){
+
+for(const z of[-10,10]){
+
+const pole=
+new THREE.Mesh(
+new THREE.CylinderGeometry(
+0.12,
+0.18,
+10,
+8
+),
+material(0x333333)
+);
+
+pole.position.set(x,5,z);
+
+scene.add(pole);
+
+const lamp=
+new THREE.Mesh(
+new THREE.BoxGeometry(1.4,0.5,0.4),
+material(0xffffff)
+);
+
+lamp.position.set(x,10,z);
+
+scene.add(lamp);
+
+}
+
+}
+
+for(const x of[-15,15]){
+
+const post1=
+new THREE.Mesh(
+new THREE.CylinderGeometry(
+0.08,
+0.08,
+2.8,
+8
+),
+white
+);
+
+post1.position.set(x,1.4,-2.5);
+
+scene.add(post1);
+
+const post2=post1.clone();
+
+post2.position.z=2.5;
+
+scene.add(post2);
+
+const bar=
+new THREE.Mesh(
+new THREE.CylinderGeometry(
+0.08,
+0.08,
+5,
+8
+),
+white
+);
+
+bar.rotation.x=Math.PI/2;
+
+bar.position.set(x,2.8,0);
+
+scene.add(bar);
+
+}
+
+const ball=
+new THREE.Mesh(
+new THREE.SphereGeometry(
+0.35,
+20,
+20
+),
+material(0xffffff)
+);
+
+ball.position.set(0,0.35,0);
+
+scene.add(ball);
+
+localPlayer=
+new THREE.Mesh(
+new THREE.CapsuleGeometry(
+0.4,
+1,
+4,
+8
+),
+material(0xffffff)
+);
+
+localPlayer.position.set(0,1,4);
+
+scene.add(localPlayer);
+
+animationStarted=true;
+
+animate();
+
+}
+
+function syncPlayers(players){
+
+if(!scene)return;
+
+for(const p of players){
+
+if(p.id===socket.id)continue;
+
+let mesh=others.get(p.id);
+
+if(!mesh){
+
+mesh=
+new THREE.Mesh(
+new THREE.CapsuleGeometry(
+0.4,
+1,
+4,
+8
+),
+material(
+p.team==="red"
+?0xe83c46:
+p.team==="blue"
+?0x1677ff:
+0xffffff
+)
+);
+
+scene.add(mesh);
+
+others.set(p.id,mesh);
+
+}
+
+mesh.position.set(
+p.x,
+1,
+p.z
+);
+
+}
+
+for(const[id,mesh]of others){
+
+if(!players.some(p=>p.id===id)){
+
+scene.remove(mesh);
+
+others.delete(id);
+
+}
+
+}
+
+}
+
+function animate(){
+
+if(!animationStarted)return;
+
+requestAnimationFrame(animate);
+
+if(localPlayer){
+
+localPlayer.position.x=
+Math.max(
+-13.5,
+Math.min(
+13.5,
+localPlayer.position.x+dx*0.12
+)
+);
+
+localPlayer.position.z=
+Math.max(
+-8,
+Math.min(
+8,
+localPlayer.position.z+dz*0.12
+)
+);
+
+camera.position.set(
+localPlayer.position.x,
+2.25,
+localPlayer.position.z+3.2
+);
+
+camera.lookAt(
+localPlayer.position.x,
+1,
+localPlayer.position.z-4
+);
+
+socket.emit("move",{
+x:localPlayer.position.x,
+z:localPlayer.position.z,
+rot:localPlayer.rotation.y
+});
+
+}
+
+renderer.render(scene,camera);
+
+}
+
+const joy=$("joy");
+const stick=$("stick");
+
+let dragging=false;
+
+joy.addEventListener("pointerdown",e=>{
+
+dragging=true;
+
+joy.setPointerCapture(e.pointerId);
+
+updateJoystick(e);
+
+});
+
+joy.addEventListener("pointermove",e=>{
+
+if(dragging)updateJoystick(e);
+
+});
+
+joy.addEventListener("pointerup",()=>{
+
+dragging=false;
+
+dx=0;
+dz=0;
+
+stick.style.left="36px";
+stick.style.top="36px";
+
+});
+
+function updateJoystick(e){
+
+const r=joy.getBoundingClientRect();
+
+let x=
+e.clientX-r.left-r.width/2;
+
+let y=
+e.clientY-r.top-r.height/2;
+
+const max=45;
+
+const length=Math.hypot(x,y);
+
+if(length>max){
+
+x*=max/length;
+y*=max/length;
+
+}
+
+dx=x/max;
+dz=y/max;
+
+stick.style.left=
+`${36+x}px`;
+
+stick.style.top=
+`${36+y}px`;
+
+}
+
+$("pass").onclick=()=>{
+alert("Pas sistemi sonraki sürümde.");
+};
+
+$("shoot").onclick=()=>{
+alert("Şut sistemi sonraki sürümde.");
+};
+
+window.addEventListener("resize",()=>{
+
+if(!camera||!renderer)return;
+
+camera.aspect=
+innerWidth/innerHeight;
+
+camera.updateProjectionMatrix();
+
+renderer.setSize(
+innerWidth,
+innerHeight
+);
+
+});
+
+</script>
+
+</body>
+</html>
